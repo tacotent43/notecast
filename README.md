@@ -1,15 +1,29 @@
 # Notecast
 
-**Notecast** is a simple and minimalistic utilite to transcribe audiofiles to text and create a conspect.
+**Notecast** is a desktop tool/application which bestowes you the ability to transcribe audio and video files into text. 
 
-Requires nvidia cuda toolkit v12.4
+## Features
+1. **Audio/Video transcription** - file selection, support for multiple file formats (mp3, wav, m4a, flac, ogg, mp4, mkv, avi)
+2. **Multimodel support for summaries** - optional integration with LLM for generating a summary
+3. **Settings** - adjustable parameters such as chunk size, batch size, model type, etc.
 
-You can create environment running
+## Dependencies
 ```
-conda env create -f environment.yml
+pytorch       (torch / torchvision / torchaudio)
+transformers  (WhisperForConditionalGeneration, WhisperProcessor)
+ffmpeg        (audio processing, ffmpeg-python, torchaudio)
+customtkinter (GUI)
+openai        (LLM API-client)
+jinja2        (prompts templating)
 ```
-or for CUDA/Nvidia:
-```
-conda create -n notecast -c pytorch -c nvidia pytorch torchvision torchaudio transformers python=3.12
-conda install ffmpeg customtkinter openai -c conda-forge -c bioconda
+
+## Python environment setup
+This project requires conda.
+
+```bash
+# CPU / Metal Performance Shaders (Apple Silicon)
+conda env create -f env.yml
+
+# CUDA (NVIDIA GPU)
+conda env create -f env_cuda.yml
 ```

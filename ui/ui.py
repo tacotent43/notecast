@@ -424,7 +424,7 @@ class TranscriberApp(ctk.CTk):
                 modelName=self.model_var.get(),
                 batchSize=int(self.batch_var.get()),
                 chunkSize=int(self.chunk_var.get()),
-                data_type=self.dtype_var.get(),
+                dataType=self.dtype_var.get(),
             )
             Audio = AudioTranscription(
                 filepath=infile,
