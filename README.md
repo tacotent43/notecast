@@ -27,3 +27,20 @@ conda env create -f env.yml
 # CUDA (NVIDIA GPU)
 conda env create -f env_cuda.yml
 ```
+
+## Running
+
+```bash
+# classic desktop UI (customtkinter)
+python main.py
+
+# web UI — local app: native window
+python -m webui
+
+# web UI — headless server, open http://<host>:8080 in a browser
+python -m webui --server [--port N] [--host 127.0.0.1]
+```
+
+Web UI: files are added via upload (browser or webview), results can be
+downloaded or written to an output directory. Single shared job queue;
+the transcription core is the same as in the desktop UI.

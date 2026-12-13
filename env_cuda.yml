@@ -13,3 +13,5 @@ dependencies:
   - openai
   - pip:
       - customtkinter
+      - nicegui
+      - pywebview
