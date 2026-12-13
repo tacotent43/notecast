@@ -9,9 +9,9 @@
 
 ## Dependencies
 ```
-pytorch       (torch / torchvision / torchaudio)
+pytorch       (torch / torchaudio)
 transformers  (WhisperForConditionalGeneration, WhisperProcessor)
-ffmpeg        (audio processing, ffmpeg-python, torchaudio)
+ffmpeg        (audio decoding, ships with the conda envs)
 customtkinter (GUI)
 openai        (LLM API-client)
 jinja2        (prompts templating)

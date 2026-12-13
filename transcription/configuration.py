@@ -1,12 +1,21 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import torch
+
+
+def _default_device() -> str:
+    if torch.cuda.is_available():
+        return "cuda"
+    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
 
 @dataclass
 class Configuration:
     # add new models
-    device: str = "cuda"
-    modelName: str = "openai/whisper-large-v2"
+    device: str = field(default_factory=_default_device)
+    modelName: str = "openai/whisper-large-v3-turbo"
     chunkSize: int = 30
     batchSize: int = 16
     dataType: str = "torch.float16"

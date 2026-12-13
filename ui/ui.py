@@ -31,17 +31,23 @@ class TranscriberApp(ctk.CTk):
         # TODO: fix this stuff        
         base_path = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
         icon_path = os.path.join(base_path, "assets", "logo.ico")
-        self.iconbitmap(icon_path)
+        if sys.platform == "darwin":
+            icon_img = Image.open(icon_path)
+            self._icon_photo = ImageTk.PhotoImage(icon_img)
+            self.iconphoto(False, self._icon_photo)
+        else:
+            self.iconbitmap(icon_path)
 
         # states
         self.progress_queue = queue.Queue()
         self.transcribe_thread = None
         self.stop_flag = threading.Event()
+        self.active_transcription = None
 
         # USER VARIABLES
         # transcription model settings
         self.model_var = tk.StringVar(value="openai/whisper-large-v3-turbo")
-        self.batch_var = tk.StringVar(value="32")
+        self.batch_var = tk.StringVar(value="8")
         self.chunk_var = tk.StringVar(value="30")
         self.dtype_var = tk.StringVar(value="torch.float16")
         self.transcription_lang_var = tk.StringVar(value="ru")
@@ -59,15 +65,16 @@ class TranscriberApp(ctk.CTk):
         device_opts = []
         if torch.cuda.is_available():
             device_opts.append("cuda")
-        if torch.backends.mps.is_available():
+        if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
             device_opts.append("mps")
         device_opts.append("cpu")
         self.device_var = tk.StringVar(value=device_opts[0])
         self.device_opts = device_opts
 
-        # input & output file variables
-        self.input_file_var = tk.StringVar()
-        self.output_file_var = tk.StringVar()
+        # input queue & output directory
+        self.input_files: list[str] = []
+        self.output_dir_var = tk.StringVar()
+        self._file_text = ""
 
         # tabs packing
         self.tabview = ctk.CTkTabview(self)
@@ -81,28 +88,62 @@ class TranscriberApp(ctk.CTk):
 
         # logger
         self.ui_logger = setup_ui_logger(self.log_box)
+        self._last_run_stopped = False
+        self._last_run_errored = False
+        self.after(250, self._poll_progress)
+
+    ### PROGRESS
+    def _report_progress(self, done: int, total: int) -> None:
+        """Called from the worker thread — queue only, no widget access."""
+        self.progress_queue.put(("batch", done, total))
+
+    def _report_file(self, index: int, total: int, name: str) -> None:
+        self.progress_queue.put(("file", index, total, name))
+
+    def _poll_progress(self):
+        try:
+            while True:
+                item = self.progress_queue.get_nowait()
+                if item[0] == "file":
+                    _, index, total, name = item
+                    self._file_text = f"file {index}/{total} · {name[:40]}"
+                elif item[0] == "batch":
+                    _, done, total = item
+                    self.progress_bar.set(done / max(total, 1))
+                    self.progress_label.configure(
+                        text=f"{self._file_text} | batches {done}/{total}"
+                    )
+        except queue.Empty:
+            pass
+        self.after(250, self._poll_progress)
 
     ### TRANSCRIPTION TAB
     def _build_transcription_tab(self):
-        # file selectors
+        # input queue
         file_frame = ctk.CTkFrame(self.transcript_tab, corner_radius=10)
         file_frame.pack(padx=20, pady=10, fill="x")
 
-        ctk.CTkLabel(file_frame, text="Input file:").pack(side="left", padx=5, pady=5)
-        ctk.CTkEntry(file_frame, textvariable=self.input_file_var, width=400).pack(
-            side="left", padx=5, pady=5, expand=True, fill="x"
-        )
-        ctk.CTkButton(file_frame, text="Browse", command=self._browse_input).pack(
-            side="left", padx=5, pady=5
-        )
+        queue_header = ctk.CTkFrame(file_frame, fg_color="transparent")
+        queue_header.pack(fill="x", padx=5, pady=(5, 0))
+        ctk.CTkLabel(queue_header, text="Input queue:").pack(side="left", padx=5)
+        self.queue_count_label = ctk.CTkLabel(queue_header, text="0 files", text_color="gray")
+        self.queue_count_label.pack(side="left", padx=5)
+        ctk.CTkButton(queue_header, text="Add files", width=90,
+                      command=self._add_files).pack(side="right", padx=5)
+        ctk.CTkButton(queue_header, text="Clear", width=70,
+                      command=self._clear_files).pack(side="right", padx=5)
+
+        self.queue_list = ctk.CTkScrollableFrame(file_frame, height=110)
+        self.queue_list.pack(fill="x", padx=5, pady=5)
+        self._refresh_queue_ui()
 
         out_frame = ctk.CTkFrame(self.transcript_tab, corner_radius=10)
         out_frame.pack(padx=20, pady=5, fill="x")
-        ctk.CTkLabel(out_frame, text="Output file:").pack(side="left", padx=5, pady=5)
-        ctk.CTkEntry(out_frame, textvariable=self.output_file_var, width=400).pack(
+        ctk.CTkLabel(out_frame, text="Output directory:").pack(side="left", padx=5, pady=5)
+        ctk.CTkEntry(out_frame, textvariable=self.output_dir_var, width=400).pack(
             side="left", padx=5, pady=5, expand=True, fill="x"
         )
-        ctk.CTkButton(out_frame, text="Browse", command=self._browse_output).pack(
+        ctk.CTkButton(out_frame, text="Browse", command=self._browse_output_dir).pack(
             side="left", padx=5, pady=5
         )
 
@@ -143,12 +184,22 @@ class TranscriberApp(ctk.CTk):
 
         # TODO: add unload model button here
 
+        # progress (updated only from the main thread via progress_queue)
+        self.status_frame = ctk.CTkFrame(self.transcript_tab, corner_radius=10)
+        self.status_frame.pack(padx=20, pady=(0, 5), fill="x")
+        self.progress_bar = ctk.CTkProgressBar(self.status_frame)
+        self.progress_bar.set(0)
+        self.progress_bar.pack(side="left", padx=10, pady=6, fill="x", expand=True)
+        self.progress_label = ctk.CTkLabel(self.status_frame, text="idle", width=180)
+        self.progress_label.pack(side="right", padx=10)
+
         # log box
+        mono_font = ("Menlo", 13) if sys.platform == "darwin" else ("Consolas", 16)
         self.log_box = scrolledtext.ScrolledText(
             self.transcript_tab,
             wrap="word",
             height=20,
-            font=("Consolas", 16),
+            font=mono_font,
         )
         self.log_box.pack(padx=20, pady=10, expand=True, fill="both")
 
@@ -204,9 +255,9 @@ class TranscriberApp(ctk.CTk):
             row=0,
             col=1,
             text="Batch size:",
-            tooltip="Chunks count for one iteration",
+            tooltip="Chunks count for one iteration.\nBig batches are faster but eat\nmemory quadratically in the encoder\n(32 chunks ~ 30s each ≈ 10+ GB).\nKeep <= 8 on a 16 GB machine.",
             variable=self.batch_var,
-            values=["32", "16", "8", "4", "2"],
+            values=["8", "16", "32", "4", "2"],
         )
 
         # second row
@@ -298,7 +349,7 @@ class TranscriberApp(ctk.CTk):
         )
         add_setting(
             parent=grid,
-            row=4,
+            row=5,
             col=0,
             text="LaTeX compiler:",
             tooltip="Choose LaTeX compiler",
@@ -314,7 +365,7 @@ class TranscriberApp(ctk.CTk):
         ### Custom Prompt setting
         customPromptFrame = ctk.CTkFrame(grid)
         customPromptFrame.grid(
-            row=5, column=0, columnspan=2, padx=20, pady=(20, 5), sticky="nsew"
+            row=6, column=0, columnspan=2, padx=20, pady=(20, 5), sticky="nsew"
         )
 
         label = ctk.CTkLabel(customPromptFrame, text="Custom Prompt:")
@@ -342,9 +393,9 @@ class TranscriberApp(ctk.CTk):
         grid.grid_columnconfigure((0, 1), weight=1)
 
     # action buttons
-    def _browse_input(self):
-        path = filedialog.askopenfilename(
-            title="Select input audio file",
+    def _add_files(self):
+        paths = filedialog.askopenfilenames(
+            title="Select input audio/video files",
             filetypes=[
                 ("Media files", "*.wav *.mp3 *.m4a *.flac *.ogg *.mp4 *.mkv *.avi"),
                 ("Audio files", "*.wav *.mp3 *.m4a *.flac *.ogg"),
@@ -352,22 +403,46 @@ class TranscriberApp(ctk.CTk):
                 ("All files", "*.*"),
             ],
         )
-        if path:
-            self.input_file_var.set(path)
+        added = 0
+        for path in paths:
+            if path not in self.input_files:
+                self.input_files.append(path)
+                added += 1
+        self._refresh_queue_ui()
+        self.ui_logger.info(f"Added {added} file(s) to queue ({len(self.input_files)} total).")
 
-    def _browse_output(self):
-        # TODO: add custom filename here
+    def _clear_files(self):
+        self.input_files.clear()
+        self._refresh_queue_ui()
+
+    def _remove_input_file(self, path: str):
+        if path in self.input_files:
+            self.input_files.remove(path)
+            self._refresh_queue_ui()
+
+    def _refresh_queue_ui(self):
+        for child in self.queue_list.winfo_children():
+            child.destroy()
+        for row, path in enumerate(self.input_files):
+            row_frame = ctk.CTkFrame(self.queue_list, fg_color="transparent")
+            row_frame.pack(fill="x", padx=2, pady=1)
+            ctk.CTkLabel(row_frame, text=os.path.basename(path), anchor="w").pack(
+                side="left", padx=5, fill="x", expand=True
+            )
+            ctk.CTkLabel(row_frame, text=os.path.dirname(path),
+                         text_color="gray", anchor="w", width=320).pack(side="left", padx=5)
+            ctk.CTkButton(row_frame, text="✕", width=28,
+                          command=lambda p=path: self._remove_input_file(p)).pack(
+                side="right", padx=2)
+        if hasattr(self, "queue_count_label"):
+            self.queue_count_label.configure(text=f"{len(self.input_files)} file(s)")
+
+    def _browse_output_dir(self):
         directory = filedialog.askdirectory(
             title="Select output directory",
         )
         if directory:
-            input_name = os.path.basename(self.input_file_var.get())
-            name, _ = os.path.splitext(input_name)
-            # TODO: redo output_name logic maybe?
-            output_name = f"{"".join(name.split(".")[:-1:])}.txt"
-            path = os.path.join(directory, output_name)
-
-            self.output_file_var.set(path)
+            self.output_dir_var.set(directory)
 
     def _check_torch(self):
         checkTorch(self.ui_logger)
@@ -395,29 +470,49 @@ class TranscriberApp(ctk.CTk):
         
 
     def _start_transcription(self):
-        infile = self.input_file_var.get().strip()
-        if not infile or not os.path.isfile(infile):
-            messagebox.showerror("Error", "Please select a valid input file.")
+        files = list(self.input_files)
+        if not files:
+            messagebox.showerror("Error", "Add at least one input file to the queue.")
+            return
+
+        missing = [f for f in files if not os.path.isfile(f)]
+        if missing:
+            messagebox.showerror(
+                "Error",
+                "Some queued files no longer exist:\n" + "\n".join(missing[:5]),
+            )
+            return
+
+        out_dir = self.output_dir_var.get().strip()
+        if out_dir and not os.path.isdir(out_dir):
+            messagebox.showerror("Error", f"Output directory does not exist:\n{out_dir}")
             return
 
         self.start_button.configure(state="disabled")
         self.stop_button.configure(state="normal")
-        self.ui_logger.info("Starting transcription...")
+        self.progress_bar.set(0)
+        self.progress_label.configure(text="starting...")
+        self._last_run_stopped = False
+        self._last_run_errored = False
+        self.ui_logger.info(
+            f"Starting transcription of {len(files)} file(s)"
+            + (f", output dir: {out_dir}" if out_dir else " (saving next to sources)")
+            + "..."
+        )
 
         self.stop_flag.clear()
         self.transcribe_thread = threading.Thread(
-            target=self._transcribe_worker, args=(infile,), daemon=True
+            target=self._transcribe_worker, args=(files, out_dir), daemon=True
         )
         self.transcribe_thread.start()
 
-    def _stop_transcription(self, Audio: AudioTranscription):
+    def _stop_transcription(self):
         self.stop_flag.set()
-        self.ui_logger.info("Stopping transcription...")
-        self.ui_logger.info("Unloading model...")
-        Audio._unload_model()
-        self.stop_button.configure(state="disabled")
+        if self.active_transcription is not None:
+            self.active_transcription.stop()
+        self.ui_logger.info("Stop requested — finishing current batch...")
 
-    def _transcribe_worker(self, infile: str):
+    def _transcribe_worker(self, files: list, out_dir: str):
         try:
             config = Configuration(
                 device=self.device_var.get(),
@@ -426,24 +521,30 @@ class TranscriberApp(ctk.CTk):
                 chunkSize=int(self.chunk_var.get()),
                 dataType=self.dtype_var.get(),
             )
-            Audio = AudioTranscription(
-                filepath=infile,
+            self.active_transcription = AudioTranscription(
                 config=config,
                 language=self.transcription_lang_var.get(),
+                stop_flag=self.stop_flag,
+                logger=self.ui_logger,
+                progress_cb=self._report_progress,
+                file_cb=self._report_file,
             )
-            transcription = Audio.transcribeAudio()
-            
-            # remove from here
-            outfile = self.output_file_var.get().strip()
-            if not outfile:
-                outfile = infile
-            
-            if not self.remove_transcription.get():
-                outfile += ".txt"
+            results = self.active_transcription.transcribeFiles(
+                files,
+                on_file_done=lambda p, t: self._save_transcription(p, t, out_dir),
+            )
+            self._last_run_stopped = self.stop_flag.is_set()
 
-                with open(outfile, "w", encoding="utf-8") as f:
-                    f.write(transcription)
-                self.ui_logger.info(f"Transcription saved to {outfile}.")
+            if self.stop_flag.is_set():
+                self.ui_logger.info(
+                    f"Queue stopped by user — {len(results)}/{len(files)} file(s) saved."
+                )
+
+            if self.remove_transcription.get() and not self.create_conspect.get():
+                self.ui_logger.info(
+                    "'Remove transcription file' only applies when a conspect "
+                    "is created — the files were kept."
+                )
             
             # if self.create_conspect.get():
             #     # TODO: add custom prompt ability here
@@ -473,8 +574,34 @@ class TranscriberApp(ctk.CTk):
             #     self.ui_logger.info(f"Conspect saved to {outfile}.")
 
         except Exception as e:
+            self._last_run_errored = True
             self.ui_logger.error(f"Error: {e}")
-            messagebox.showerror("Error", str(e))
+            self.after(0, lambda e=e: messagebox.showerror("Error", str(e)))
         finally:
-            self.start_button.configure(state="normal")
-            self.stop_button.configure(state="disabled")
+            self.active_transcription = None
+            # Tk widgets may only be touched from the main thread
+            self.after(0, self._reset_buttons)
+
+    def _save_transcription(self, src_path: str, text: str, out_dir: str) -> str:
+        """Called from the worker thread after each successfully transcribed file."""
+        name = os.path.splitext(os.path.basename(src_path))[0] + ".txt"
+        target = (
+            os.path.join(out_dir, name)
+            if out_dir
+            else os.path.splitext(src_path)[0] + ".txt"
+        )
+        with open(target, "w", encoding="utf-8") as f:
+            f.write(text)
+        self.ui_logger.info(f"Transcription saved to {target}.")
+        return target
+
+    def _reset_buttons(self):
+        self.start_button.configure(state="normal")
+        self.stop_button.configure(state="disabled")
+        if self._last_run_errored:
+            self.progress_label.configure(text="error")
+        elif self._last_run_stopped:
+            self.progress_label.configure(text="stopped")
+        else:
+            self.progress_bar.set(1.0)
+            self.progress_label.configure(text="finished")

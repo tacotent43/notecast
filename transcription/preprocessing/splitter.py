@@ -34,11 +34,14 @@ class Splitter:
         chunks: List,
     ) -> List:
         batches: List = []
+        by_length: dict = {}
+        for chunk in chunks:
+            by_length.setdefault(chunk.shape[-1], []).append(chunk)
 
-        for i in range(0, len(chunks), self.batchSize):
-            batch = chunks[i : i + self.batchSize]
-            batches.append(batch)
-        
+        for group in by_length.values():
+            for i in range(0, len(group), self.batchSize):
+                batches.append(group[i : i + self.batchSize])
+
         return batches
 
     def split(

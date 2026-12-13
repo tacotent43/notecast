@@ -2,12 +2,13 @@ from transcription.configuration import Configuration
 
 
 # TODO: implement saving & removing configuration
-def save_configuration(cfg: DeviceConfiguration):
+def save_configuration(cfg: Configuration):
     config = {
-        "Model": cfg.model_name,
-        "Batch Size": cfg.batch_size,
-        "Data Type": cfg.data_type,
+        "Model": cfg.modelName,
+        "Batch Size": cfg.batchSize,
+        "Data Type": cfg.dataType,
     }
+    return config
 
 
 def load_config():
