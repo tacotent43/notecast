@@ -6,7 +6,7 @@ from typing import Callable, Dict, List, Optional
 from transcription.audio import Audio
 from transcription.preprocessing.audio_preprocessor import AudioPreprocessor
 from transcription.preprocessing.splitter import Splitter
-from transcription.engines.whisper import WhisperEngine
+from transcription.engines.whisper import WhisperEngine, release_free_memory
 from transcription.configuration import Configuration
 
 
@@ -111,6 +111,9 @@ class AudioTranscription:
                     )
 
                     batches = self.splitter.split(self.audio.waveform)
+                    # waveform is fully copied into chunks now — don't keep it
+                    # resident for the whole transcription of this file
+                    self.audio.waveform = None
                     chunks_count = sum(len(b) for b in batches)
                     batches_total += len(batches)
                     self._log(
@@ -150,6 +153,8 @@ class AudioTranscription:
                             break
 
                     text = str(" ".join(texts))
+                    del batches  # chunks of this file are no longer needed
+                    release_free_memory()
                     self._log(f"{tag} Transcribed — {len(text)} chars")
 
                     if on_file_done is not None:

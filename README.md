@@ -44,3 +44,12 @@ python -m webui --server [--port N] [--host 127.0.0.1]
 Web UI: files are added via upload (browser or webview), results can be
 downloaded or written to an output directory. Single shared job queue;
 the transcription core is the same as in the desktop UI.
+
+## Live meetings (just-in-time transcription)
+
+The web UI has a **STT LIVE** tab: pick an input (microphone, or a loopback device
+like BlackHole / Teams Audio to catch online meetings), press GO — utterances
+are segmented by silero-vad and transcribed by faster-whisper (CPU int8,
+loads in ~1s, ~0.4 GB) about a second after each sentence ends. Stop saves
+the timestamped transcript (output dir and/or download). First run asks for
+macOS microphone permission for your terminal/app.

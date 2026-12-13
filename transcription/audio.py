@@ -11,16 +11,6 @@ from utils.exceptions import AudioLoadError
 
 @dataclass
 class Audio:
-    """
-    Loads audio through an ffmpeg subprocess.
-
-    torchaudio's own backends are unreliable across platforms (the ffmpeg
-    backend is tied to a specific libav ABI, soundfile misses m4a/mp4/mkv),
-    so we decode straight to 16 kHz mono float32 PCM through the ffmpeg CLI.
-    That works with any ffmpeg version and covers every declared container
-    (mp3, wav, m4a, flac, ogg, mp4, mkv, avi).
-    """
-
     TARGET_SAMPLING_RATE: int = 16000
 
     waveform: torch.Tensor = None
@@ -37,9 +27,6 @@ class Audio:
         return binary
 
     def load(self, filepath: str) -> "Audio":
-        """
-        Loads audio from file's path as 16 kHz mono float32 waveform.
-        """
         if not os.path.isfile(filepath):
             raise AudioLoadError(f"Input file not found: {filepath}")
 
@@ -63,7 +50,10 @@ class Audio:
                 f"{result.stderr.decode(errors='replace').strip()}"
             )
 
-        samples = np.frombuffer(result.stdout, dtype=np.float32).copy()
+        stdout = result.stdout
+        result = None
+        samples = np.frombuffer(stdout, dtype=np.float32).copy()
+        del stdout
         if samples.size == 0:
             raise AudioLoadError(f"No audio stream decoded from {filepath!r}")
 

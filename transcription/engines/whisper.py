@@ -1,5 +1,7 @@
 # from logging import Logger
+import ctypes
 import gc
+import sys
 
 import transformers
 import torch
@@ -8,6 +10,15 @@ from transformers import WhisperForConditionalGeneration, WhisperProcessor
 from transcription.engines.base_engine import BaseEngine
 
 _DTYPE_KWARG = "dtype" if int(transformers.__version__.split(".")[0]) >= 5 else "torch_dtype"
+
+
+def release_free_memory() -> None:
+    gc.collect()
+    if sys.platform == "darwin":
+        try:
+            ctypes.CDLL(None).malloc_zone_pressure_relief(None, 0)
+        except (OSError, AttributeError):
+            pass
 
 
 class WhisperEngine(BaseEngine):
@@ -21,7 +32,7 @@ class WhisperEngine(BaseEngine):
     def unloadModel(self) -> None:
         self.model = None
         self.processor = None
-        gc.collect()
+        release_free_memory()
 
         if self.device.startswith("cuda"):
             torch.cuda.empty_cache()

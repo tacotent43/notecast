@@ -15,3 +15,6 @@ dependencies:
       - customtkinter
       - nicegui
       - pywebview
+      - faster-whisper
+      - sounddevice
+      - silero-vad
